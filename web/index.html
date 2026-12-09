@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>staybot admin</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark">sb</span>
+      <span class="brand-text">staybot<em>admin</em></span>
+    </div>
+    <nav class="nav" id="nav">
+      <button class="nav-item is-active" data-view="dashboard"><span class="nav-dot"></span>Dashboard</button>
+      <button class="nav-item" data-view="inbox"><span class="nav-dot"></span>Inbox<span class="nav-badge" id="nav-inbox-badge" hidden></span></button>
+      <button class="nav-item" data-view="chat"><span class="nav-dot"></span>Chatbot tester</button>
+      <button class="nav-item" data-view="schedule"><span class="nav-dot"></span>Scheduling<span class="nav-badge" id="nav-schedule-badge" hidden></span></button>
+      <button class="nav-item" data-view="accounting"><span class="nav-dot"></span>Accounting</button>
+      <button class="nav-item" data-view="knowledge"><span class="nav-dot"></span>Knowledge base</button>
+    </nav>
+    <div class="side-foot">
+      <div class="side-meta" id="side-meta">loading…</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-left">
+        <h1 id="view-title">Dashboard</h1>
+        <span class="topbar-sub" id="view-sub"></span>
+      </div>
+      <div class="topbar-right">
+        <select class="prop-select" id="global-property" title="Filter by property"><option value="">All properties</option></select>
+        <button class="btn" id="btn-refresh" title="Reload the current view">Refresh</button>
+      </div>
+    </header>
+
+    <div class="banner" id="banner" hidden>
+      <span class="banner-icon">!</span>
+      <span class="banner-text" id="banner-text"></span>
+      <button class="banner-close" id="banner-close" title="Dismiss">&times;</button>
+    </div>
+
+    <div class="content" id="content">
+
+      <!-- ============ DASHBOARD ============ -->
+      <section class="view" data-view="dashboard">
+        <div class="tiles" id="dash-tiles"></div>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h2>Money overview</h2><span class="hint" id="dash-generated"></span></div>
+            <div class="bars" id="dash-bars"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Operations</h2></div>
+            <div class="kv" id="dash-ops"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Inbox pipeline</h2></div>
+          <div class="chips" id="dash-inbox"></div>
+        </div>
+      </section>
+
+      <!-- ============ INBOX ============ -->
+      <section class="view" data-view="inbox" hidden>
+        <div class="card">
+          <div class="card-head">
+            <h2>Airbnb messages</h2>
+            <div class="row-actions">
+              <button class="btn" id="btn-sync">Sync inbox</button>
+              <button class="btn" id="btn-draft-all">Draft all</button>
+            </div>
+          </div>
+          <div class="chips" id="inbox-stats"></div>
+          <div class="split">
+            <div class="split-list" id="inbox-list"></div>
+            <div class="split-detail" id="inbox-detail"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ CHAT ============ -->
+      <section class="view" data-view="chat" hidden>
+        <div class="card">
+          <div class="card-head"><h2>Chatbot tester</h2><span class="hint">conversationId is kept across turns</span></div>
+          <div class="chat-form">
+            <label>Property<select id="chat-property"></select></label>
+            <label>Guest name<input id="chat-guest" value="Test Guest"></label>
+            <label class="grow">Message<input id="chat-message" placeholder="e.g. What is the wifi password?"></label>
+            <button class="btn btn-primary" id="chat-send">Send</button>
+            <button class="btn" id="chat-reset" title="Start a new conversation">Reset</button>
+          </div>
+          <div class="chat-transcript" id="chat-transcript"></div>
+          <div class="chat-meta" id="chat-meta"></div>
+        </div>
+      </section>
+
+      <!-- ============ SCHEDULING ============ -->
+      <section class="view" data-view="schedule" hidden>
+        <div class="tiles" id="sched-tiles"></div>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h2>Upcoming bookings</h2>
+              <button class="btn" id="btn-generate">Generate turnover tasks</button>
+            </div>
+            <div class="table-wrap"><table class="table" id="sched-upcoming"></table></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Conflicts</h2></div>
+            <div id="sched-conflicts" class="stack"></div>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h2>Tasks</h2></div>
+            <div class="table-wrap"><table class="table" id="sched-tasks"></table></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Create task</h2></div>
+            <form class="form" id="task-form">
+              <label>Property<select id="task-property"></select></label>
+              <label>Type<select id="task-type">
+                <option value="cleaning">cleaning</option>
+                <option value="inspection">inspection</option>
+                <option value="maintenance">maintenance</option>
+                <option value="linen">linen</option>
+              </select></label>
+              <label>Start<input type="datetime-local" id="task-start" required></label>
+              <label>Minutes<input type="number" id="task-duration" value="90" min="15" step="15"></label>
+              <label>Assignee<input id="task-assignee" placeholder="optional"></label>
+              <label>Notes<input id="task-notes" placeholder="optional"></label>
+              <button class="btn btn-primary" type="submit">Create task</button>
+            </form>
+            <div class="card-head"><h3>Turnover suggestions</h3></div>
+            <form class="form form-inline" id="suggest-form">
+              <label class="grow">Booking id<input id="suggest-booking" placeholder="bk_..."></label>
+              <button class="btn" type="submit">Suggest slots</button>
+            </form>
+            <div class="stack" id="suggest-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ ACCOUNTING ============ -->
+      <section class="view" data-view="accounting" hidden>
+        <div class="tiles" id="acct-tiles"></div>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h2>Aging breakdown</h2></div>
+            <div class="bars" id="acct-aging"></div>
+            <div class="card-head"><h3>Overdue</h3></div>
+            <div class="table-wrap"><table class="table" id="acct-overdue"></table></div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h2>Monthly reconciliation</h2>
+              <form class="form-inline" id="recon-form">
+                <input type="month" id="recon-month">
+                <button class="btn" type="submit">Run</button>
+              </form>
+            </div>
+            <div class="kv" id="acct-recon"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Invoices</h2></div>
+          <div class="table-wrap"><table class="table" id="acct-invoices"></table></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>Reminder drafts</h2>
+            <button class="btn" id="btn-reminders">Generate reminders</button>
+          </div>
+          <div class="stack" id="acct-reminders"></div>
+        </div>
+      </section>
+
+      <!-- ============ KNOWLEDGE ============ -->
+      <section class="view" data-view="knowledge" hidden>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h2>Entries</h2>
+              <input class="filter-input" id="kb-filter" placeholder="filter in list…">
+            </div>
+            <div class="stack" id="kb-list"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Editor</h2></div>
+            <form class="form" id="kb-form">
+              <input type="hidden" id="kb-id">
+              <label>Property<select id="kb-property"></select></label>
+              <label>Question<input id="kb-question" required></label>
+              <label>Answer<textarea id="kb-answer" rows="4" required></textarea></label>
+              <label>Tags (comma separated)<input id="kb-tags"></label>
+              <label>Intent<input id="kb-intent" placeholder="wifi, checkin, parking…"></label>
+              <label class="check"><input type="checkbox" id="kb-pinned"> Pinned</label>
+              <div class="row-actions">
+                <button class="btn btn-primary" type="submit">Save</button>
+                <button class="btn" type="button" id="kb-new">New</button>
+              </div>
+            </form>
+            <div class="card-head"><h3>Test search</h3></div>
+            <form class="form form-inline" id="kb-search-form">
+              <input class="grow" id="kb-search-q" placeholder="query, e.g. wifi password">
+              <button class="btn" type="submit">Search</button>
+            </form>
+            <div class="stack" id="kb-search-results"></div>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </main>
+</div>
+<script src="app.js" defer></script>
+</body>
+</html>

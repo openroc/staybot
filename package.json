@@ -1,0 +1,17 @@
+{
+  "name": "staybot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AI guest concierge with accounting follow-up, scheduling and Airbnb message assistant for short-term rental operators",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "seed": "node scripts/seed.js",
+    "test": "node --test test/*.test.js"
+  },
+  "license": "UNLICENSED"
+}
