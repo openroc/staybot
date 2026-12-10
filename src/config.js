@@ -28,6 +28,22 @@ export const config = {
   dataDir: path.resolve(ROOT, str('DATA_DIR', 'data')),
   webDir: path.resolve(ROOT, str('WEB_DIR', 'web')),
 
+  server: {
+    // Hard cap for a single request body (bytes). Bigger payloads are rejected with 413.
+    maxBodyBytes: num('MAX_BODY_BYTES', 256 * 1024),
+  },
+
+  chat: {
+    // The guest chat endpoint is public by design, so it is rate limited per client IP.
+    rateLimitPerMinute: num('CHAT_RATE_LIMIT_PER_MINUTE', 30),
+    // Only the newest N turns of a conversation are kept on disk.
+    maxTurnsPerConversation: num('CHAT_MAX_TURNS', 40),
+    // Oldest conversations are pruned once the collection grows past this size.
+    maxConversations: num('CHAT_MAX_CONVERSATIONS', 500),
+    // Optional: require the admin token on the public chat route as well.
+    requireToken: bool('CHAT_REQUIRE_TOKEN', false),
+  },
+
   llm: {
     // 'none' | 'openai-compatible' (llama.cpp server, LM Studio, Ollama, vLLM, OpenAI, ...)
     provider: str('LLM_PROVIDER', 'none'),

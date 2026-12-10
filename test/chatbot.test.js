@@ -92,12 +92,59 @@ test('answers availability questions from live booking data', async () => {
   assert.equal(busy.intent, 'availability');
   assert.match(busy.reply, /already booked/i);
 
+  // A single date can only answer for that night, so the bot asks for the
+  // check-out date instead of claiming the whole stay is free.
   const free = await chatbot.handleGuestMessage({
     propertyId: 'prop_b',
     message: 'Is the apartment available on 2026-12-26?',
     guestName: 'Tom',
   });
-  assert.match(free.reply, /available/i);
+  assert.equal(free.intent, 'availability');
+  assert.match(free.reply, /free/i);
+  assert.match(free.reply, /check-out/i);
+});
+
+test('a date range is answered from the whole range, not the first date', async () => {
+  store.collections.properties.insert(makeProperty('prop_c', { name: 'Harbour Flat' }));
+  scheduling.makeBooking({
+    propertyId: 'prop_c',
+    guestName: 'Overlap Guest',
+    checkIn: '2026-12-22',
+    checkOut: '2026-12-23',
+  });
+
+  const clash = await chatbot.handleGuestMessage({
+    propertyId: 'prop_c',
+    message: 'Is the apartment available from 2026-12-21 to 2026-12-23?',
+    guestName: 'New Guest',
+  });
+  assert.equal(clash.intent, 'availability');
+  assert.match(clash.reply, /not available/i);
+  assert.doesNotMatch(clash.reply, /available from/i);
+
+  const free = await chatbot.handleGuestMessage({
+    propertyId: 'prop_c',
+    message: 'Is the apartment available from 2026-12-24 to 2026-12-26?',
+    guestName: 'New Guest',
+  });
+  assert.match(free.reply, /available from 2026-12-24 to 2026-12-26/i);
+});
+
+test('a single date inside a booked stay is reported as booked', async () => {
+  store.collections.properties.insert(makeProperty('prop_d', { name: 'Old Town Flat' }));
+  scheduling.makeBooking({
+    propertyId: 'prop_d',
+    guestName: 'Night Guest',
+    checkIn: '2026-12-22',
+    checkOut: '2026-12-24',
+  });
+
+  const result = await chatbot.handleGuestMessage({
+    propertyId: 'prop_d',
+    message: 'is it free on 2026-12-22?',
+    guestName: 'New Guest',
+  });
+  assert.match(result.reply, /already booked/i);
 });
 
 test('answers a booking status question with booking details', async () => {

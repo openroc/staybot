@@ -195,8 +195,15 @@ export function sendMessage(messageId, { actor = 'host' } = {}) {
  * Auto-send only what the guardrails allow.
  */
 export async function autoSendEligible() {
-  if (!config.airbnb.autoSendEnabled) {
-    return { enabled: false, sent: [], skipped: [] };
+  if (!autoSendEnabled()) {
+    return {
+      enabled: false,
+      sent: [],
+      skipped: [],
+      reason: config.bot.autoSendEnabled
+        ? 'AIRBNB_AUTOSEND_ENABLED is off'
+        : 'BOT_AUTOSEND_ENABLED (master switch) is off',
+    };
   }
   const candidates = listMessages({ status: 'drafted' }).filter((message) => message.autoSendEligible);
   const sent = [];
@@ -207,8 +214,26 @@ export async function autoSendEligible() {
   return { enabled: true, sent };
 }
 
+/**
+ * A webhook secret must be configured before the inbound endpoint accepts
+ * anything. Without a secret we deny by default (see verifyWebhookSignature).
+ */
+export function webhookConfigured() {
+  return Boolean(config.airbnb.webhookSecret);
+}
+
+/**
+ * Unattended sending needs BOTH switches:
+ *  - BOT_AUTOSEND_ENABLED  : master switch for the whole bot
+ *  - AIRBNB_AUTOSEND_ENABLED: enables it for the Airbnb channel
+ */
+export function autoSendEnabled() {
+  return Boolean(config.bot.autoSendEnabled && config.airbnb.autoSendEnabled);
+}
+
 export function verifyWebhookSignature(rawBody, signature) {
-  if (!config.airbnb.webhookSecret) return true;
+  // Deny by default: an unconfigured webhook must never accept traffic.
+  if (!config.airbnb.webhookSecret) return false;
   if (!signature) return false;
   const expected = crypto
     .createHmac('sha256', config.airbnb.webhookSecret)

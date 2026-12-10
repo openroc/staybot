@@ -65,6 +65,41 @@ test('auto-send stays disabled unless explicitly enabled', async () => {
   assert.equal(result.sent.length, 0);
 });
 
+test('the channel switch alone does not enable auto-send - the master switch does', async () => {
+  const { default: config } = await import('../src/config.js');
+  const originalChannel = config.airbnb.autoSendEnabled;
+  const originalMaster = config.bot.autoSendEnabled;
+  config.airbnb.autoSendEnabled = true;
+  config.bot.autoSendEnabled = false;
+  try {
+    assert.equal(airbnb.autoSendEnabled(), false);
+    const result = await airbnb.autoSendEligible();
+    assert.equal(result.enabled, false);
+    assert.match(result.reason, /BOT_AUTOSEND_ENABLED/);
+    assert.equal(result.sent.length, 0);
+  } finally {
+    config.airbnb.autoSendEnabled = originalChannel;
+    config.bot.autoSendEnabled = originalMaster;
+  }
+});
+
+test('auto-send runs when both switches are enabled', async () => {
+  const { default: config } = await import('../src/config.js');
+  const originalChannel = config.airbnb.autoSendEnabled;
+  const originalMaster = config.bot.autoSendEnabled;
+  config.airbnb.autoSendEnabled = true;
+  config.bot.autoSendEnabled = true;
+  try {
+    assert.equal(airbnb.autoSendEnabled(), true);
+    const result = await airbnb.autoSendEligible();
+    assert.equal(result.enabled, true);
+    assert.ok(Array.isArray(result.sent));
+  } finally {
+    config.airbnb.autoSendEnabled = originalChannel;
+    config.bot.autoSendEnabled = originalMaster;
+  }
+});
+
 test('inbox stats count messages by state', () => {
   const stats = airbnb.inboxStats();
   assert.ok(stats.total >= 4);

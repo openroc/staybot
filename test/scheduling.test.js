@@ -111,3 +111,90 @@ test('schedule summary aggregates bookings, tasks and conflicts', () => {
   assert.ok(Array.isArray(summary.conflicts));
   assert.ok(summary.generatedAt);
 });
+
+test('overlapping bookings are rejected', () => {
+  const first = scheduling.makeBooking({
+    propertyId: 'prop_conflict',
+    guestName: 'First',
+    checkIn: '2027-06-01',
+    checkOut: '2027-06-03',
+  });
+  assert.ok(first.id);
+
+  assert.throws(
+    () => scheduling.makeBooking({
+      propertyId: 'prop_conflict',
+      guestName: 'Second',
+      checkIn: '2027-06-02',
+      checkOut: '2027-06-05',
+    }),
+    (error) => error.code === 'booking_conflict' && error.conflicts.length === 1,
+  );
+
+  // A stay that starts exactly when the other one ends is fine.
+  const adjacent = scheduling.makeBooking({
+    propertyId: 'prop_conflict',
+    guestName: 'Third',
+    checkIn: '2027-06-03',
+    checkOut: '2027-06-05',
+  });
+  assert.ok(adjacent.id);
+});
+
+test('an explicit override allows an overlapping booking', () => {
+  const booking = scheduling.makeBooking({
+    propertyId: 'prop_override',
+    guestName: 'First',
+    checkIn: '2027-07-01',
+    checkOut: '2027-07-04',
+  });
+  assert.ok(booking.id);
+
+  const forced = scheduling.makeBooking({
+    propertyId: 'prop_override',
+    guestName: 'Second',
+    checkIn: '2027-07-02',
+    checkOut: '2027-07-06',
+    override: true,
+  });
+  assert.ok(forced.id);
+  assert.equal(scheduling.listBookings({ propertyId: 'prop_override' }).length, 2);
+});
+
+test('an invalid date range is rejected', () => {
+  assert.throws(
+    () => scheduling.makeBooking({
+      propertyId: 'prop_bad',
+      guestName: 'Backwards',
+      checkIn: '2027-08-10',
+      checkOut: '2027-08-05',
+    }),
+    (error) => error.code === 'invalid_date_range',
+  );
+});
+
+test('turnover suggestions ignore tasks of other properties', () => {
+  const booking = scheduling.makeBooking({
+    propertyId: 'prop_p1',
+    guestName: 'Scoped Guest',
+    checkIn: '2027-04-10',
+    checkOut: '2027-04-12',
+  });
+
+  // A cleaner working on another property must not block this turnover.
+  scheduling.createTask({
+    propertyId: 'prop_p2',
+    type: 'cleaning',
+    start: '2027-04-12T11:00:00.000Z',
+    durationMinutes: 90,
+  });
+
+  const suggestions = scheduling.suggestTurnoverSlots({ propertyId: null, bookingId: booking.id });
+  assert.ok(suggestions.length > 0);
+  assert.equal(suggestions[0].available, true);
+  assert.equal(suggestions[0].reason, 'free');
+
+  // Even a wrong propertyId must not widen the scope.
+  const scoped = scheduling.suggestTurnoverSlots({ propertyId: 'prop_p2', bookingId: booking.id });
+  assert.equal(scoped[0].available, true);
+});

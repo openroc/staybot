@@ -163,7 +163,7 @@ test('scheduling endpoints expose tasks and conflicts', async () => {
   assert.ok(summary.body.totals.tasks >= 1);
 });
 
-test('airbnb webhook accepts a signed inbound message', async () => {
+test('the inbound webhook route is not mounted in mock mode', async () => {
   const { status, body } = await postJson('/api/webhooks/airbnb', {
     threadId: 'th_hook',
     listingId: 'prop_a',
@@ -171,12 +171,11 @@ test('airbnb webhook accepts a signed inbound message', async () => {
     guestName: 'Hook Guest',
     body: 'Is parking included?',
   });
-  assert.equal(status, 201);
-  assert.equal(body.accepted, true);
-  assert.equal(body.message.status, 'new');
+  assert.equal(status, 404);
+  assert.equal(body.error, 'route_not_found');
 });
 
-test('webhook without a secret configured is accepted, unknown routes 404', async () => {
+test('unknown message ids return 404', async () => {
   const missing = await getJson('/api/messages/nope');
   assert.equal(missing.status, 404);
 });

@@ -15,8 +15,8 @@ import {
   listReminders, markReminderSent, reconcile,
 } from './modules/accounting.js';
 import {
-  autoSendEligible, draftAllPending, draftReply, getMessage, ingestInbound,
-  inboxStats, listMessages, sendMessage, syncInbox, verifyWebhookSignature,
+  autoSendEligible, autoSendEnabled, draftAllPending, draftReply, getMessage, ingestInbound,
+  inboxStats, listMessages, sendMessage, syncInbox, verifyWebhookSignature, webhookConfigured,
 } from './modules/airbnb.js';
 import { searchKnowledge } from './retrieval.js';
 
@@ -42,9 +42,36 @@ function sendJson(res, status, payload) {
   res.end(body);
 }
 
-async function readBody(req) {
+/**
+ * Error carrying an HTTP status, so route handlers can reject a request
+ * (e.g. an oversized body) without killing the process.
+ */
+class HttpError extends Error {
+  constructor(status, code, detail) {
+    super(code);
+    this.status = status;
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
+async function readBody(req, { limit = config.server.maxBodyBytes } = {}) {
   const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
+  let size = 0;
+  let overflow = false;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) {
+      // Stop buffering, keep draining so the client still receives a clean 413.
+      overflow = true;
+      chunks.length = 0;
+      continue;
+    }
+    chunks.push(chunk);
+  }
+  if (overflow) {
+    throw new HttpError(413, 'payload_too_large', `request body exceeds ${limit} bytes`);
+  }
   const raw = Buffer.concat(chunks).toString('utf8');
   if (!raw) return { raw, data: {} };
   try {
@@ -52,6 +79,32 @@ async function readBody(req) {
   } catch {
     return { raw, data: {} };
   }
+}
+
+/**
+ * Tiny in-memory fixed-window rate limiter, used for the public chat route.
+ */
+const rateBuckets = new Map();
+
+function rateLimit(key, limit, windowMs = 60000) {
+  const now = Date.now();
+  if (rateBuckets.size > 10000) {
+    for (const [bucketKey, bucket] of rateBuckets) {
+      if (bucket.resetAt <= now) rateBuckets.delete(bucketKey);
+    }
+  }
+  let bucket = rateBuckets.get(key);
+  if (!bucket || bucket.resetAt <= now) {
+    bucket = { count: 0, resetAt: now + windowMs };
+    rateBuckets.set(key, bucket);
+  }
+  bucket.count += 1;
+  return {
+    allowed: bucket.count <= limit,
+    remaining: Math.max(0, limit - bucket.count),
+    resetAt: bucket.resetAt,
+    retryAfterSeconds: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)),
+  };
 }
 
 function authorized(req, url) {
@@ -73,7 +126,13 @@ route('GET', '/api/health', async (req, res) => {
     service: 'staybot',
     time: nowIso(),
     llm: { provider: config.llm.provider, model: config.llm.model, configured: config.llm.provider !== 'none' },
-    airbnb: { mode: config.airbnb.mode, autoSend: config.airbnb.autoSendEnabled },
+    airbnb: {
+      mode: config.airbnb.mode,
+      autoSend: autoSendEnabled(),
+      autoSendMaster: config.bot.autoSendEnabled,
+      autoSendChannel: config.airbnb.autoSendEnabled,
+      webhookConfigured: webhookConfigured(),
+    },
   });
 }, { publicRoute: true });
 
@@ -140,7 +199,27 @@ route('POST', '/api/knowledge', async (req, res) => {
 });
 
 // ---------- chatbot ----------
-route('POST', '/api/chat', async (req, res) => {
+route('POST', '/api/chat', async (req, res, params, url) => {
+  // The guest chat endpoint stays public by default, but an operator can lock
+  // it down with CHAT_REQUIRE_TOKEN=1.
+  if (config.chat.requireToken && !authorized(req, url)) {
+    return sendJson(res, 401, { error: 'unauthorized', hint: 'pass x-admin-token header or ?token=' });
+  }
+
+  const limit = config.chat.rateLimitPerMinute;
+  if (Number.isFinite(limit) && limit > 0) {
+    const ip = req.socket?.remoteAddress || 'unknown';
+    const verdict = rateLimit(`chat:${ip}`, limit);
+    if (!verdict.allowed) {
+      res.setHeader('retry-after', String(verdict.retryAfterSeconds));
+      return sendJson(res, 429, {
+        error: 'rate_limited',
+        retryAfterSeconds: verdict.retryAfterSeconds,
+        limitPerMinute: limit,
+      });
+    }
+  }
+
   const { data } = await readBody(req);
   if (!data.message) return sendJson(res, 400, { error: 'message_required' });
   const result = await handleGuestMessage({
@@ -181,19 +260,35 @@ route('POST', '/api/bookings', async (req, res) => {
   if (!data.propertyId || !data.checkIn || !data.checkOut) {
     return sendJson(res, 400, { error: 'propertyId_checkIn_checkOut_required' });
   }
-  const booking = makeBooking({
-    propertyId: data.propertyId,
-    guestName: data.guestName || 'Guest',
-    guestEmail: data.guestEmail || '',
-    checkIn: data.checkIn,
-    checkOut: data.checkOut,
-    guests: data.guests || 1,
-    total: data.total || 0,
-    status: data.status || 'confirmed',
-    source: data.source || 'direct',
-    notes: data.notes || '',
-  });
-  sendJson(res, 201, booking);
+  try {
+    const booking = makeBooking({
+      propertyId: data.propertyId,
+      guestName: data.guestName || 'Guest',
+      guestEmail: data.guestEmail || '',
+      checkIn: data.checkIn,
+      checkOut: data.checkOut,
+      guests: data.guests || 1,
+      total: data.total || 0,
+      status: data.status || 'confirmed',
+      source: data.source || 'direct',
+      notes: data.notes || '',
+      override: Boolean(data.override),
+    });
+    sendJson(res, 201, booking);
+  } catch (error) {
+    if (error.code === 'booking_conflict') {
+      return sendJson(res, 409, {
+        error: 'booking_conflict',
+        detail: error.message,
+        conflicts: error.conflicts,
+        hint: 'pass override=true to book anyway',
+      });
+    }
+    if (error.code === 'invalid_date_range') {
+      return sendJson(res, 400, { error: 'invalid_date_range', detail: error.message });
+    }
+    throw error;
+  }
 });
 
 route('GET', '/api/availability', async (req, res, params, url) => {
@@ -373,13 +468,24 @@ route('POST', '/api/messages/auto-send', async (req, res) => {
 });
 
 // ---------- webhooks ----------
-route('POST', '/api/webhooks/airbnb', async (req, res) => {
-  const { raw, data } = await readBody(req);
-  const signature = req.headers['x-airbnb-signature'] || req.headers['x-webhook-signature'];
-  if (!verifyWebhookSignature(raw, signature)) return sendJson(res, 401, { error: 'invalid_signature' });
-  const message = ingestInbound(data);
-  sendJson(res, 201, { accepted: true, message });
-}, { publicRoute: true });
+// The inbound endpoint only exists in webhook mode, and only with a configured
+// secret. In mock mode the route is not mounted at all, and without a secret
+// it answers 503 instead of accepting forged guest messages.
+if (config.airbnb.mode === 'webhook') {
+  route('POST', '/api/webhooks/airbnb', async (req, res) => {
+    if (!webhookConfigured()) {
+      return sendJson(res, 503, {
+        error: 'webhook_not_configured',
+        hint: 'set AIRBNB_WEBHOOK_SECRET and restart the service',
+      });
+    }
+    const { raw, data } = await readBody(req);
+    const signature = req.headers['x-airbnb-signature'] || req.headers['x-webhook-signature'];
+    if (!verifyWebhookSignature(raw, signature)) return sendJson(res, 401, { error: 'invalid_signature' });
+    const message = ingestInbound(data);
+    sendJson(res, 201, { accepted: true, message });
+  }, { publicRoute: true });
+}
 
 // ---------- static web ----------
 function serveStatic(req, res, pathname) {
@@ -440,6 +546,12 @@ export const server = http.createServer(async (req, res) => {
     try {
       await matched.entry.handler(req, res, matched.params, url);
     } catch (error) {
+      if (error?.status) {
+        return sendJson(res, error.status, {
+          error: error.code || 'request_failed',
+          detail: error.detail,
+        });
+      }
       sendJson(res, 500, { error: 'handler_failed', detail: String(error?.message || error) });
     }
     return;
@@ -459,6 +571,12 @@ if (isMain) {
     console.log(`  data dir : ${config.dataDir}`);
     console.log(`  llm      : ${config.llm.provider} (${config.llm.baseUrl})`);
     console.log(`  airbnb   : ${config.airbnb.mode} mode`);
+    if (config.airbnb.mode === 'webhook' && !webhookConfigured()) {
+      console.warn('  WARNING   : AIRBNB_MODE=webhook but AIRBNB_WEBHOOK_SECRET is not set - inbound webhooks are refused (503).');
+    }
+    if (config.airbnb.autoSendEnabled && !config.bot.autoSendEnabled) {
+      console.warn('  WARNING   : AIRBNB_AUTOSEND_ENABLED is on but BOT_AUTOSEND_ENABLED (master switch) is off - nothing is sent automatically.');
+    }
     runReminderSweep();
   });
 }

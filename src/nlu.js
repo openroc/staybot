@@ -135,9 +135,62 @@ const INTENTS = [
   },
 ];
 
-const DATE_PATTERN = /(\d{4}-\d{2}-\d{2})|(\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2}(?:,?\s*\d{4})?)/i;
 const NUMBER_PATTERN = /\b(\d{1,3})\s*(?:guests?|people|persons?|nights?|days?)\b/i;
 const CODE_PATTERN = /\b([A-Z0-9]{6})\b/;
+
+const MONTH_INDEX = {
+  jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+  jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
+};
+
+const ISO_TOKEN = /\d{4}-\d{2}-\d{2}/g;
+const TEXT_TOKEN = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:,?\s*(\d{4}))?\b/gi;
+
+/**
+ * Text allowed between two dates for them to count as a range
+ * ("2026-12-21 to 2026-12-23", "check-in 2026-12-21 and check-out 2026-12-23").
+ */
+const RANGE_BRIDGE = /^(?:\s*(?:from|to|until|till|through|thru|and|or|between|check-?in|check-?out|checkin|checkout|~|–|—|-|→|->|\/|\.|,|\+)\s*)+$/i;
+
+function pad2(value) {
+  return String(value).padStart(2, '0');
+}
+
+function isoOrNull(year, month, day) {
+  if (!Number.isInteger(month) || month < 1 || month > 12) return null;
+  if (!Number.isInteger(day) || day < 1 || day > 31) return null;
+  const iso = `${year}-${pad2(month)}-${pad2(day)}`;
+  const parsed = new Date(`${iso}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return null;
+  if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() + 1 !== month || parsed.getUTCDate() !== day) {
+    return null;
+  }
+  return iso;
+}
+
+/**
+ * All dates mentioned in the text, in order of appearance.
+ * `iso` is only set when the date is unambiguous (ISO format or an explicit year).
+ */
+function collectDates(raw) {
+  const found = [];
+  for (const match of raw.matchAll(ISO_TOKEN)) {
+    const iso = isoOrNull(Number(match[0].slice(0, 4)), Number(match[0].slice(5, 7)), Number(match[0].slice(8, 10)));
+    found.push({ index: match.index, raw: match[0], iso });
+  }
+  for (const match of raw.matchAll(TEXT_TOKEN)) {
+    const month = MONTH_INDEX[match[1].toLowerCase().slice(0, 3)];
+    const day = Number(match[2]);
+    const year = match[3] ? Number(match[3]) : null;
+    found.push({
+      index: match.index,
+      raw: match[0],
+      iso: year ? isoOrNull(year, month, day) : null,
+    });
+  }
+  found.sort((a, b) => a.index - b.index);
+  return found;
+}
 
 export function detectIntent(text) {
   const normalized = ` ${normalize(text)} `;
@@ -175,8 +228,19 @@ export function extractEntities(text) {
   const raw = String(text || '');
   const entities = {};
 
-  const date = raw.match(DATE_PATTERN);
-  if (date) entities.date = date[0];
+  const dates = collectDates(raw);
+  if (dates.length) {
+    const first = dates[0];
+    entities.date = first.iso || first.raw;
+    if (dates.length > 1) {
+      const second = dates[1];
+      const bridge = raw.slice(first.index + first.raw.length, second.index);
+      // Only treat the two dates as a stay when they are linked by a range word.
+      if (RANGE_BRIDGE.test(bridge)) {
+        entities.checkOut = second.iso || second.raw;
+      }
+    }
+  }
 
   const nights = raw.match(NUMBER_PATTERN);
   if (nights) {

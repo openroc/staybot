@@ -55,3 +55,39 @@ test('extraction finds a date and a guest count', () => {
   assert.equal(entities.guests, 3);
   assert.equal(entities.date, '2026-12-20');
 });
+
+test('extraction finds the check-out date of a range', () => {
+  const range = nlu.extractEntities('Is the apartment available from 2026-12-21 to 2026-12-23?');
+  assert.equal(range.date, '2026-12-21');
+  assert.equal(range.checkOut, '2026-12-23');
+});
+
+test('a dash separated range is understood as well', () => {
+  const range = nlu.extractEntities('we want to stay 2026-12-21 - 2026-12-23');
+  assert.equal(range.date, '2026-12-21');
+  assert.equal(range.checkOut, '2026-12-23');
+});
+
+test('a check-in / check-out phrasing is understood as a range', () => {
+  const range = nlu.extractEntities('check-in 2026-12-21 and check-out 2026-12-23');
+  assert.equal(range.date, '2026-12-21');
+  assert.equal(range.checkOut, '2026-12-23');
+});
+
+test('two unrelated dates are not treated as a stay range', () => {
+  const entities = nlu.extractEntities('I stayed on 2026-12-21 with 3 guests and left on 2026-12-23');
+  assert.equal(entities.date, '2026-12-21');
+  assert.equal(entities.checkOut, undefined);
+});
+
+test('a single date never produces a check-out date', () => {
+  const entities = nlu.extractEntities('is it free on 2026-12-22?');
+  assert.equal(entities.date, '2026-12-22');
+  assert.equal(entities.checkOut, undefined);
+});
+
+test('a text date with an explicit year is normalised to ISO', () => {
+  const entities = nlu.extractEntities('available from December 21, 2026 to December 23, 2026');
+  assert.equal(entities.date, '2026-12-21');
+  assert.equal(entities.checkOut, '2026-12-23');
+});

@@ -18,7 +18,7 @@ No npm dependencies. Node's standard library only, so `npm install` is never req
 ```bash
 npm run seed     # demo properties, knowledge base, bookings and invoices
 npm start        # http://127.0.0.1:8890
-npm test         # 47 tests, node:test
+npm test         # 78 tests, node:test
 ```
 
 Open <http://127.0.0.1:8890> for the operator dashboard (dashboard, inbox, chatbot tester, scheduling, accounting, knowledge base).
@@ -54,6 +54,8 @@ set AIRBNB_MODE=webhook
 set AIRBNB_WEBHOOK_SECRET=your-shared-secret
 ```
 
+> In mock mode the inbound endpoint is **not mounted at all** (`404`), and in webhook mode it refuses traffic unless a secret is configured (`503`). An unsigned or wrongly signed request is rejected with `401` and nothing is stored — a forged guest message can never reach the inbox, let alone the auto-send queue.
+
 Inbound payload:
 
 ```json
@@ -76,11 +78,13 @@ Requests are authenticated with an HMAC-SHA256 signature in the `x-airbnb-signat
 
 ## Guardrails (why it is safe to leave running)
 
-* The bot **drafts**; it does not send, unless you turn auto-send on explicitly.
+* The bot **drafts**; it does not send, unless you turn auto-send on explicitly — and auto-send needs **both** switches: `BOT_AUTOSEND_ENABLED=1` (master) *and* `AIRBNB_AUTOSEND_ENABLED=1` (channel).
 * Refunds, complaints, booking changes, emergencies and payment requests are **always** escalated to a human, regardless of confidence score.
 * Negative sentiment automatically flags the thread for a personal reply.
 * Emergency wording (gas leak, fire, flood, no heat, locked out) triggers an immediate escalation with a safety line — it never tries to handle the situation alone.
 * Auto-send only applies to FAQ-class answers above `BOT_AUTOSEND_MIN_SCORE`.
+* Availability answers always use the **whole** requested range; with a single date the bot answers only for that night and asks for the check-out date.
+* Overlapping bookings are refused (`409`) instead of silently double-booking the unit.
 
 ## Configuration
 
@@ -92,12 +96,17 @@ All settings are environment variables (see `src/config.js`).
 | `DATA_DIR` | `./data` | Where the JSON store lives |
 | `LLM_PROVIDER` | `none` | `openai-compatible` to enable the model |
 | `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` | local llama.cpp | Model endpoint |
-| `BOT_AUTOSEND_ENABLED` | `false` | Master switch for unattended replies |
+| `BOT_AUTOSEND_ENABLED` | `false` | **Master switch** for unattended replies — required together with the channel switch |
 | `BOT_AUTOSEND_MIN_SCORE` | `0.62` | Confidence floor for unattended replies |
 | `BOT_FAQ_MIN_SCORE` | `0.34` | Below this the bot tries the LLM, then escalates |
-| `AIRBNB_MODE` | `mock` | `mock` or `webhook` |
-| `AIRBNB_WEBHOOK_SECRET` | – | HMAC secret for inbound webhooks |
-| `AIRBNB_AUTOSEND_ENABLED` | `false` | Auto-send eligible drafts |
+| `AIRBNB_MODE` | `mock` | `mock` (webhook route not mounted) or `webhook` |
+| `AIRBNB_WEBHOOK_SECRET` | – | HMAC secret for inbound webhooks; without it the webhook answers `503` |
+| `AIRBNB_AUTOSEND_ENABLED` | `false` | Channel switch for auto-sending drafts; only effective with the master switch on |
+| `CHAT_RATE_LIMIT_PER_MINUTE` | `30` | Requests per minute and client IP on the public `POST /api/chat` (`429` when exceeded) |
+| `CHAT_MAX_TURNS` | `40` | Turns kept per conversation (oldest are dropped) |
+| `CHAT_MAX_CONVERSATIONS` | `500` | Conversations kept before the oldest are pruned |
+| `CHAT_REQUIRE_TOKEN` | `false` | Require the admin token on `POST /api/chat` as well |
+| `MAX_BODY_BYTES` | `262144` | Maximum request body size (256 KB); bigger bodies are refused with `413` |
 | `ACCT_ESCALATION_DAYS` | `7` | Overdue days before a reminder escalates |
 | `SCHED_CLEANING_MINUTES` | `90` | Default cleaning duration |
 | `ADMIN_TOKEN` | – | If set, `/api/*` requires `x-admin-token` (or `?token=`) |
@@ -110,6 +119,8 @@ All settings are environment variables (see `src/config.js`).
 **Accounting** — `GET /api/accounting/summary`, `GET|POST /api/accounting/invoices`, `POST /api/accounting/invoices/:id/payments`, `GET /api/accounting/reminders`, `POST /api/accounting/reminders/generate`, `POST /api/accounting/reminders/:id/send`, `GET /api/accounting/reconcile`
 **Knowledge** — `GET /api/knowledge`, `POST /api/knowledge`, `POST /api/knowledge/search`
 **Misc** — `GET /api/health`, `GET /api/stats`, `GET /api/properties`
+
+Status codes worth knowing: `409` booking conflict, `413` body over `MAX_BODY_BYTES`, `429` chat rate limit, `503` webhook without a secret.
 
 Example:
 
@@ -148,7 +159,7 @@ src/
     accounting.js      invoices, aging, reminders, reconciliation
     airbnb.js          inbox sync, drafting, guardrails, sending
 scripts/seed.js        demo data
-test/                  node:test suites (nlu, chatbot, scheduling, accounting, airbnb, api)
+test/                  node:test suites (nlu, chatbot, scheduling, accounting, airbnb, api, security, webhook, ratelimit)
 web/                   operator dashboard
 data/                  runtime JSON store (created on first run)
 ```
@@ -156,7 +167,8 @@ data/                  runtime JSON store (created on first run)
 ## Production notes
 
 * **Storage**: the JSON store is deliberate for a single operator or small portfolio. Move to Postgres before running several properties at once — the store API (`src/store.js`) is the only thing you need to swap.
-* **Auth**: set `ADMIN_TOKEN` and put the service behind a TLS reverse proxy before exposing it beyond localhost.
+* **Auth**: set `ADMIN_TOKEN` and put the service behind a TLS reverse proxy before exposing it beyond localhost. The guest-facing `POST /api/chat` stays public by design (that is the guest channel) — it is rate limited, capped and optionally token protected (`CHAT_REQUIRE_TOKEN=1`).
+* **Inbound webhooks**: `AIRBNB_MODE=webhook` requires `AIRBNB_WEBHOOK_SECRET`; the endpoint refuses unsigned traffic. Rotate the secret if it ever leaks, and never expose the service directly to the internet without a reverse proxy in front of it.
 * **Scheduler**: call `POST /api/schedule/generate` and `POST /api/accounting/reminders/generate` on a cron (the service also sweeps reminders on boot).
 * **Payments**: the bot quotes balances and prepares payment requests; it never charges a card itself. Keep it that way unless you have PCI-compliant infrastructure.
 * **Housekeeping**: `npm run seed` clears the store — never run it against a live dataset.

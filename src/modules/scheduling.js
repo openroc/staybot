@@ -181,11 +181,14 @@ export function detectConflicts({ propertyId = null } = {}) {
 
 /**
  * Suggest a workable cleaning slot for a booking that has no task yet.
+ * The property always comes from the booking, so tasks of other properties
+ * can never block this turnover.
  */
-export function suggestTurnoverSlots({ propertyId, bookingId }) {
+export function suggestTurnoverSlots({ propertyId = null, bookingId }) {
   const booking = collections.bookings.byId(bookingId);
   if (!booking) return [];
-  const tasks = listTasks({ propertyId }).filter((t) => t.type === 'cleaning');
+  const scopePropertyId = booking.propertyId || propertyId;
+  const tasks = listTasks({ propertyId: scopePropertyId }).filter((t) => t.type === 'cleaning');
   const checkoutHour = booking.checkoutHour ?? config.scheduling.defaultCheckoutHour;
   const base = new Date(`${booking.checkOut}T${String(checkoutHour).padStart(2, '0')}:00:00.000Z`);
   const suggestions = [];
@@ -194,7 +197,7 @@ export function suggestTurnoverSlots({ propertyId, bookingId }) {
     const start = new Date(base.getTime() + offsetHours * 3600000);
     const end = new Date(start.getTime() + config.scheduling.defaultCleaningMinutes * 60000);
     const overlapsTask = tasks.some((task) => dateRangeOverlaps(start.toISOString(), end.toISOString(), task.start, task.end));
-    const overlapsStay = listBookings({ propertyId })
+    const overlapsStay = listBookings({ propertyId: scopePropertyId })
       .filter((b) => b.status !== 'cancelled' && b.id !== booking.id)
       .some((b) => dateRangeOverlaps(start.toISOString(), end.toISOString(), b.checkIn, b.checkOut));
     suggestions.push({
@@ -232,6 +235,21 @@ export function scheduleSummary({ propertyId = null } = {}) {
   };
 }
 
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Active bookings of a property whose nights overlap the requested range.
+ */
+export function findBookingConflicts({ propertyId, checkIn, checkOut, ignoreBookingId = null }) {
+  return listBookings({ propertyId })
+    .filter((booking) => booking.status !== 'cancelled' && booking.id !== ignoreBookingId)
+    .filter((booking) => dateRangeOverlaps(checkIn, checkOut, booking.checkIn, booking.checkOut));
+}
+
+/**
+ * Create a booking. Overlapping bookings are rejected unless `override` is set.
+ * @throws Error with `code` = 'invalid_date_range' | 'booking_conflict'
+ */
 export function makeBooking({
   propertyId,
   guestName,
@@ -244,7 +262,32 @@ export function makeBooking({
   confirmationCode = uid('bk'),
   source = 'direct',
   notes = '',
+  override = false,
 }) {
+  if (!ISO_DATE.test(String(checkIn || '')) || !ISO_DATE.test(String(checkOut || ''))) {
+    const error = new Error('checkIn and checkOut must be YYYY-MM-DD');
+    error.code = 'invalid_date_range';
+    throw error;
+  }
+  if (checkOut <= checkIn) {
+    const error = new Error('checkOut must be after checkIn');
+    error.code = 'invalid_date_range';
+    throw error;
+  }
+
+  const conflicts = findBookingConflicts({ propertyId, checkIn, checkOut });
+  if (conflicts.length && !override) {
+    const error = new Error(`booking conflicts with ${conflicts.length} existing booking(s)`);
+    error.code = 'booking_conflict';
+    error.conflicts = conflicts.map((booking) => ({
+      id: booking.id,
+      guestName: booking.guestName,
+      checkIn: booking.checkIn,
+      checkOut: booking.checkOut,
+    }));
+    throw error;
+  }
+
   return collections.bookings.insert({
     propertyId,
     guestName,

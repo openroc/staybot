@@ -3,7 +3,7 @@ import config from '../config.js';
 import { detectIntent, detectSentiment } from '../nlu.js';
 import { searchKnowledge, buildContext } from '../retrieval.js';
 import { answerWithContext, llmConfigured } from '../llm.js';
-import { nowIso, truncate, uid } from '../util.js';
+import { nowIso, truncate, uid, addDays, daysBetween } from '../util.js';
 import { isAvailable, listBookings, scheduleSummary, suggestTurnoverSlots, blockedRanges } from './scheduling.js';
 import { accountSummary, listInvoices, listReminders, generateReminders } from './accounting.js';
 
@@ -33,6 +33,13 @@ function findBooking({ bookingId, confirmationCode, guestName }) {
   return null;
 }
 
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Availability answers are always based on the *whole* requested range.
+ * A single date is treated as a one-night stay, and the bot asks for the
+ * check-out date instead of claiming the whole stay is free.
+ */
 function answerAvailability({ propertyId, entities }) {
   const property = propertyOf(propertyId);
   const name = property?.name || propertyId;
@@ -51,8 +58,7 @@ function answerAvailability({ propertyId, entities }) {
     };
   }
 
-  const checkIn = /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : null;
-  if (!checkIn) {
+  if (!ISO_DATE.test(date)) {
     return {
       reply: `Sure - could you give me the exact check-in date (format YYYY-MM-DD)? Then I can confirm whether ${name} is free.`,
       sources: [],
@@ -62,12 +68,50 @@ function answerAvailability({ propertyId, entities }) {
     };
   }
 
-  const checkOut = entities.checkOut || null;
-  const free = isAvailable(propertyId, checkIn, checkOut || checkIn);
+  const checkIn = date;
+  const rawCheckOut = entities.checkOut || null;
+
+  if (!rawCheckOut) {
+    // Only one date known: report that single night, but never claim the stay is free.
+    const nightFree = isAvailable(propertyId, checkIn, addDays(checkIn, 1));
+    return {
+      reply: nightFree
+        ? `The night of ${checkIn} is free at ${name}. Which date do you check out? I need the check-out date to confirm your whole stay.`
+        : `Unfortunately ${name} is already booked for the night of ${checkIn}. If you tell me your full date range I can suggest the closest available option.`,
+      sources: [],
+      handledBy: 'availability',
+      needsHost: false,
+      escalate: false,
+    };
+  }
+
+  if (!ISO_DATE.test(rawCheckOut)) {
+    return {
+      reply: `I have your check-in date ${checkIn}. Could you give me the exact check-out date (format YYYY-MM-DD) so I can check the whole stay?`,
+      sources: [],
+      handledBy: 'availability',
+      needsHost: false,
+      escalate: false,
+    };
+  }
+
+  const checkOut = rawCheckOut;
+  if (checkOut <= checkIn) {
+    return {
+      reply: `Just to double-check: check-in ${checkIn} and check-out ${checkOut} - the check-out has to be after the check-in. Which dates did you have in mind?`,
+      sources: [],
+      handledBy: 'availability',
+      needsHost: false,
+      escalate: false,
+    };
+  }
+
+  const nights = daysBetween(checkIn, checkOut);
+  const free = isAvailable(propertyId, checkIn, checkOut);
   return {
     reply: free
-      ? `Good news - ${name} is available from ${checkIn}. How many nights and how many guests? I can check the rest and pass it to the host for confirmation.`
-      : `Unfortunately ${name} is already booked for ${checkIn}. If you tell me your full date range I can suggest the closest available option.`,
+      ? `Good news - ${name} is available from ${checkIn} to ${checkOut} (${nights} night(s)). How many guests? I can pass it to the host for confirmation.`
+      : `Unfortunately ${name} is not available for the whole stay from ${checkIn} to ${checkOut} - some of those nights are already booked. If you tell me a smaller range I can suggest the closest available option.`,
     sources: [],
     handledBy: 'availability',
     needsHost: false,
@@ -148,9 +192,13 @@ function answerAccountingFollowup() {
 }
 
 function answerScheduling({ bookingId }) {
-  const summary = scheduleSummary();
+  const booking = bookingId ? collections.bookings.byId(bookingId) : null;
+  const propertyId = booking?.propertyId || null;
+  const summary = scheduleSummary(propertyId ? { propertyId } : {});
   const conflicts = summary.conflicts;
-  const suggestions = bookingId ? suggestTurnoverSlots({ propertyId: null, bookingId }) : [];
+  // suggestTurnoverSlots resolves the property from the booking itself, so a
+  // cleaner booked on another property can never block this turnover.
+  const suggestions = bookingId ? suggestTurnoverSlots({ propertyId, bookingId }) : [];
   return {
     reply: [
       `Scheduling: ${summary.totals.openTasks} open task(s), ${summary.totals.conflicts} conflict(s) need attention.`,
@@ -175,6 +223,21 @@ function fallbackReply({ language, propertyName }) {
   return language === 'zh'
     ? `这个问题我需要向房东确认，已经帮你转达了。${propertyName} 的团队会尽快回复你。`
     : `I want to give you an accurate answer, so I have passed this to the host. The ${propertyName} team will get back to you shortly.`;
+}
+
+/**
+ * Keep the conversation collection bounded: the public chat endpoint is
+ * reachable without credentials, so the store must not grow without limit.
+ */
+function pruneConversations() {
+  const max = config.chat.maxConversations;
+  const all = collections.conversations.all();
+  if (!Number.isFinite(max) || max <= 0 || all.length <= max) return;
+  const oldest = [...all]
+    .sort((a, b) => String(a.updatedAt || a.createdAt || '').localeCompare(String(b.updatedAt || b.createdAt || '')));
+  for (const conversation of oldest.slice(0, all.length - max)) {
+    collections.conversations.remove(conversation.id);
+  }
 }
 
 /**
@@ -210,6 +273,7 @@ export async function handleGuestMessage({
       createdAt: nowIso(),
       updatedAt: nowIso(),
     });
+    pruneConversations();
   }
 
   const base = {
@@ -289,24 +353,33 @@ export async function handleGuestMessage({
     result.needsHost = true;
   }
 
+  // Re-read the conversation so a concurrent turn is not overwritten, and keep
+  // only the newest turns so a long chat cannot grow the store without limit.
+  const current = collections.conversations.byId(conversation.id) || conversation;
+  const turns = [
+    ...(current.turns || []),
+    {
+      at: nowIso(),
+      from: 'guest',
+      text,
+      intent: detected.intent,
+      sentiment,
+    },
+    {
+      at: nowIso(),
+      from: 'bot',
+      text: result.reply,
+      handledBy: result.handledBy,
+      escalate: result.escalate,
+    },
+  ];
+  const maxTurns = config.chat.maxTurnsPerConversation;
+  const keptTurns = Number.isFinite(maxTurns) && maxTurns > 0 && turns.length > maxTurns
+    ? turns.slice(-maxTurns)
+    : turns;
+
   collections.conversations.update(conversation.id, {
-    turns: [
-      ...(conversation.turns || []),
-      {
-        at: nowIso(),
-        from: 'guest',
-        text,
-        intent: detected.intent,
-        sentiment,
-      },
-      {
-        at: nowIso(),
-        from: 'bot',
-        text: result.reply,
-        handledBy: result.handledBy,
-        escalate: result.escalate,
-      },
-    ],
+    turns: keptTurns,
     status: result.escalate ? 'escalated' : 'open',
     updatedAt: nowIso(),
   });
