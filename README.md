@@ -13,6 +13,14 @@ No npm dependencies. Node's standard library only, so `npm install` is never req
 
 ---
 
+## Screenshot
+
+![staybot operator dashboard](screenshots/Screenshot-main.jpg)
+
+*The operator dashboard at `http://127.0.0.1:8890` — overview, inbox, chatbot tester, scheduling, accounting and knowledge base.*
+
+---
+
 ## Quick start
 
 ```bash
@@ -161,6 +169,7 @@ src/
 scripts/seed.js        demo data
 test/                  node:test suites (nlu, chatbot, scheduling, accounting, airbnb, api, security, webhook, ratelimit)
 web/                   operator dashboard
+screenshots/           README images
 data/                  runtime JSON store (created on first run)
 ```
 
